@@ -14,7 +14,7 @@ case "$action" in
 bringup)
     /usr/bin/python3 -m venv "${JSH_INSTALL}"/venv
     vPIP install "$package"
-    ln -s venv/bin/"$package"
+    ln -sf venv/bin/"$package"
     ;;
 start)
     set -x

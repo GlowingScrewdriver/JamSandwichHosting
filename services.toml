@@ -30,6 +30,7 @@ periodic-cmd = "sigal build -c {config}/sigal.conf.py {export}/nas/Photos/canoni
 export = [
     ["{data}/output", "sigal"],
 ]
+deps = ["rclone"]
 
 [rclone]
 pm = "static_bin"
@@ -42,12 +43,20 @@ export = [
 url = "https://downloads.rclone.org/rclone-current-linux-amd64.zip"
 extractor = "busybox unzip -p - */rclone"
 
+[connectivity]
+pm = "none"
+package = "connectivity"
+deps = ["ngrok", "caddy"]
 
-[filebrowser]
-pm = "github_release"
-package = "filebrowser/filebrowser"
-start-cmd = "filebrowser -d {data}/filebrowser.db -r {export}/nas"
-env = {asset-regex = "linux-amd64.*"}
+[apps]
+pm = "none"
+package = "apps"
+deps = ["sigal", "radicale"]
+
+[site]
+pm = "none"
+package = "site"
+deps = ["apps", "connectivity"]
 
 [test]
 pm = "dummy"

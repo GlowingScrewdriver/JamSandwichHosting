@@ -22,6 +22,7 @@ DATA_DIR = lambda srv: f"{ROOTDIR}/data/{srv}"
 EXPORT_DIR = f"{ROOTDIR}/export/"
 LOG_FILE = lambda srv: f"{ROOTDIR}/log/{srv}"
 PID_FILE = lambda srv: f"{ROOTDIR}/pid/{srv}"
+INSTALLED_FILE = lambda srv: f"{PERSIST_DIR(srv)}/.jsh_installed"
 SKELETON_FILES = (
     PERSIST_DIR (""),
     DATA_DIR (""),
@@ -35,6 +36,12 @@ REQUIRED_FILES = (
     SERVICES_FILE,
 )
 
+## Global flags
+# These can be overridden to `True` by the command line
+FLAGS = {
+    "dry": False
+}
+
 
 ## Program execution
 
@@ -45,6 +52,10 @@ def cmd_run (cmd, workdir, *, pidfile = None, logfile = None, wait = False, env 
     This is the only point in this program where
     `Popen` is directly interfaced with.
     """
+    if FLAGS ["dry"]:
+        print ("Dry run:", cmd)
+        return 0
+
     if logfile is None:
         out = stdout
     else:
@@ -108,8 +119,9 @@ service_key_shapes = {
     "package": "",
     "start-cmd": "",
     "env": {"": ""},
-    "export": [["", ""]],
+    "export": [("", "")],
     "periodic-cmd": "",
+    "deps": [""]
 }
 service_key_defaults = {
     # Mapping: key name -> default value
@@ -118,6 +130,7 @@ service_key_defaults = {
     "env": {},
     "export": (),
     "periodic-cmd": None,
+    "deps": ()
 }
 
 def verify_shape (obj, shape):
@@ -125,17 +138,26 @@ def verify_shape (obj, shape):
     Recursively verify the shape of `obj`
     against `shape`.
     """
-    if type (obj) != type (shape):
+    if isinstance (shape, tuple):
+        if not isinstance (obj, list):
+            return False
+    elif type (obj) != type (shape):
         return False
 
-    if isinstance (obj, list) or isinstance (obj, tuple):
+    elif isinstance (shape, tuple):
         if len (obj) != len (shape):
             return False
         for o, s in zip (obj, shape):
             if not verify_shape (o, s):
                 return False
 
-    elif isinstance (obj, dict):
+    elif isinstance (shape, list):
+        assert len (shape) == 1
+        for o in obj:
+            if not verify_shape (o, shape [0]):
+                return False
+
+    elif isinstance (shape, dict):
         if not verify_shape (obj.items (), shape.items ()):
             return False
 
@@ -176,6 +198,18 @@ def parse_services (srv_filename: str):
                 raise Exception (f"Service {name}: Key {key} is missing")
         srv ["name"] = name
 
+    # Replace dependency names with references
+    for srv in services.values ():
+        deps = []
+        for dep_name in srv ["deps"]:
+            dep_srv = services.get (dep_name)
+            if dep_srv is None:
+                raise Exception (
+                    f"Service {name}: Dependency {dep_name} not defined"
+                )
+            deps.append (dep_srv)
+        srv ["deps"] = deps
+
     return services
 
 def bringup (srv: dict):
@@ -188,9 +222,19 @@ def bringup (srv: dict):
     """
     srv_name = srv ["name"]
     pm_script = PACKAGE_MANAGER (srv ["pm"])
+    deps = srv ["deps"]
     persist_dir = PERSIST_DIR (srv_name)
+    installed_file = INSTALLED_FILE (srv_name)
     data_dir = DATA_DIR (srv_name)
     config_dir = CONFIG_DIR (srv_name)
+
+    # Process dependencies
+    for d in deps:
+        bringup (d)
+
+    if path.exists (installed_file):
+        print (f"Service {srv_name}: already installed")
+        return 0
 
     for diry in (persist_dir, data_dir):
         try: makedirs (diry)
@@ -206,12 +250,15 @@ def bringup (srv: dict):
         except FileExistsError:
             pass
 
-    return cmd_run (
+    res = cmd_run (
         (pm_script, "bringup", srv ["package"]),
         persist_dir,
         wait = True,
         env = env_setup (srv)
     )
+    if res == 0:
+        open (installed_file, "w").close ()
+    return res
 
 def start (srv):
     """
@@ -220,6 +267,10 @@ def start (srv):
     `srv` is a value in the dict returned
     by `parse_services`.
     """
+    # Process dependencies
+    for d in srv ["deps"]:
+        start (d)
+
     if srv ["start-cmd"] is None:
         return
 
@@ -330,6 +381,14 @@ def main ():
     }
 
     cmd_args = argv [1:]
+    # Parse globals flags
+    while cmd_args [0].startswith ("-"):
+        flag = cmd_args.pop (0)[1:]
+        if flag not in FLAGS:
+            raise Exception (f"Invalid flag: -{flag}")
+        FLAGS [flag] = True
+
+    # Parse positional arguments
     action = cmd_args.pop (0)
     if action in service_actions:
         srv = services [cmd_args.pop (0)]
@@ -347,7 +406,7 @@ def main ():
     elif action == "backup":
         backup ()
     elif action == "dump-config":
-        json.dump (services, stdout)
+        json.dump (services, stdout, indent = 2)
 
     else:
         raise Exception (f"Invalid action: {action}")
